@@ -60,6 +60,7 @@ jobs:
             private var awake = false
             private var speaking = false
             private val h = Handler(Looper.getMainLooper())
+            private val wakeRx = Regex("\\b(oye|oy|oi|oyee|o ye|oh yeah|aye)\\b")
 
             override fun onCreate(s: Bundle?) {
               super.onCreate(s)
@@ -67,52 +68,60 @@ jobs:
               setContentView(R.layout.activity_main)
               tvStatus = findViewById(R.id.tvStatus); tvLog = findViewById(R.id.tvLog)
               scrollLog = findViewById(R.id.scrollLog); btnMic = findViewById(R.id.btnMic)
-              tvLog.text = "Jarvis: Standby active. Say 'Hello bro' anytime!"
+              tvLog.text = "Jarvis: Standby active. Just say 'Oye' anytime!"
               tts = TextToSpeech(this, this)
               setupSR()
               btnMic.setOnClickListener {
                 alwaysOn = !alwaysOn; awake = false
-                if (alwaysOn) { btnMic.text = "WAKE: 'HELLO BRO' (PAUSE)"; tvStatus.text = "STANDBY: SAY 'HELLO BRO'"; startListen() }
+                if (alwaysOn) { btnMic.text = "WAKE: 'OYE' (PAUSE)"; tvStatus.text = "STANDBY: SAY 'OYE'"; startListen() }
                 else { btnMic.text = "PAUSED (ENABLE)"; stopListen(); tvStatus.text = "PAUSED" }
               }
               val p = arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
                 .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
               if (p.isNotEmpty()) ActivityCompat.requestPermissions(this, p.toTypedArray(), 101)
-              else { btnMic.text = "WAKE: 'HELLO BRO' (PAUSE)"; tvStatus.text = "STANDBY: SAY 'HELLO BRO'"; restart(400) }
+              else { btnMic.text = "WAKE: 'OYE' (PAUSE)"; tvStatus.text = "STANDBY: SAY 'OYE'"; restart(300) }
             }
 
             override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, g: IntArray) {
               super.onRequestPermissionsResult(rc, p, g)
               if (rc == 101 && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                btnMic.text = "WAKE: 'HELLO BRO' (PAUSE)"; tvStatus.text = "STANDBY: SAY 'HELLO BRO'"; restart(400)
+                btnMic.text = "WAKE: 'OYE' (PAUSE)"; tvStatus.text = "STANDBY: SAY 'OYE'"; restart(300)
               }
             }
 
             private fun setupSR() {
               sr = SpeechRecognizer.createSpeechRecognizer(this)
               sr?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(b: Bundle?) { tvStatus.text = if (awake) "AWAKE! SPEAK COMMAND..." else "STANDBY: SAY 'HELLO BRO'" }
+                override fun onReadyForSpeech(b: Bundle?) { tvStatus.text = if (awake) "AWAKE! SPEAK COMMAND..." else "STANDBY: SAY 'OYE'" }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(v: Float) {}
                 override fun onBufferReceived(b: ByteArray?) {}
                 override fun onEndOfSpeech() { if (awake) tvStatus.text = "PROCESSING..." }
-                override fun onPartialResults(b: Bundle?) {}
                 override fun onEvent(t: Int, b: Bundle?) {}
-                override fun onError(e: Int) { listening = false; if (alwaysOn && !speaking) restart(250) }
+                override fun onError(e: Int) { listening = false; if (alwaysOn && !speaking) restart(200) }
+
+                override fun onPartialResults(b: Bundle?) {
+                  if (awake || speaking) return
+                  val p = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.lowercase(Locale.getDefault()) ?: return
+                  if (wakeRx.containsMatchIn(p)) {
+                    stopListen(); log("You: Oye"); awake = true; reply("Yes bro! Tell me.")
+                  }
+                }
+
                 override fun onResults(r: Bundle?) {
                   listening = false
                   val txt = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
                   if (!txt.isNullOrBlank()) {
                     val low = txt.lowercase(Locale.getDefault())
-                    val wake = listOf("hello bro", "hlo bro", "halo bro", "hey bro", "hi bro", "hello brother").firstOrNull { low.contains(it) }
+                    val m = wakeRx.find(low)
                     if (!awake) {
-                      if (wake != null) {
+                      if (m != null) {
                         log("You: $txt")
-                        val extra = low.substringAfter(wake).trim()
-                        if (extra.isNotBlank()) runCmd(extra) else { awake = true; reply("Yes bro! Tell me what to do.") }
-                      } else restart(250)
+                        val extra = low.substring(m.range.last + 1).trim()
+                        if (extra.isNotBlank()) runCmd(extra) else { awake = true; reply("Yes bro! Tell me.") }
+                      } else restart(200)
                     } else { log("You: $txt"); awake = false; runCmd(low) }
-                  } else if (alwaysOn && !speaking) restart(250)
+                  } else if (alwaysOn && !speaking) restart(200)
                 }
               })
             }
@@ -123,7 +132,8 @@ jobs:
               val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN"); putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
               }
               listening = true; sr?.startListening(i)
             }
@@ -131,19 +141,15 @@ jobs:
 
             private fun runCmd(c: String) {
               when {
-                c.contains("stop listening") || c.contains("go to sleep") -> { alwaysOn = false; awake = false; btnMic.text = "PAUSED (ENABLE)"; reply("Going to sleep, bro.") }
-                c.contains("what can you do") || c.contains("help") -> reply("I can call contacts by name, tell time and date, check battery, toggle flash, open apps, set alarms, and save notes offline.")
+                c.contains("stop listening") || c.contains("go to sleep") -> { alwaysOn = false; awake = false; btnMic.text = "PAUSED (ENABLE)"; reply("Going to sleep.") }
+                c.contains("what can you do") || c.contains("help") -> reply("I can call contacts, open any installed app, tell time and date, check battery, toggle flash, set alarms, and save notes offline.")
                 c.startsWith("call ") || c.contains(" call ") -> callTarget(c.substringAfter("call ").trim())
+                c.startsWith("open ") || c.contains(" open ") -> openAnyApp(c.substringAfter("open ").trim())
                 c.contains("time") -> reply("The time is ${SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())}.")
                 c.contains("date") || c.contains("day") -> reply("Today is ${SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.getDefault()).format(Date())}.")
                 c.contains("battery") || c.contains("charge") -> reply("Battery is ${(getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} percent.")
                 (c.contains("torch") || c.contains("flash") || c.contains("light")) && c.contains("on") -> torch(true)
                 (c.contains("torch") || c.contains("flash") || c.contains("light")) && c.contains("off") -> torch(false)
-                c.contains("open youtube") -> app("com.google.android.youtube", "YouTube")
-                c.contains("open whatsapp") -> app("com.whatsapp", "WhatsApp")
-                c.contains("open chrome") -> app("com.android.chrome", "Chrome")
-                c.contains("open settings") -> { startActivity(Intent(Settings.ACTION_SETTINGS)); reply("Opening Settings.") }
-                c.contains("open camera") -> { startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE)); reply("Opening Camera.") }
                 c.startsWith("note ") || c.startsWith("save note ") -> {
                   val n = c.removePrefix("save note ").removePrefix("note ").trim()
                   val sp = getSharedPreferences("jn", MODE_PRIVATE); val old = sp.getString("k", "") ?: ""
@@ -157,8 +163,23 @@ jobs:
                   startActivity(Intent(AlarmClock.ACTION_SET_ALARM).apply { putExtra(AlarmClock.EXTRA_HOUR, hr); putExtra(AlarmClock.EXTRA_MINUTES, mn) })
                   reply("Setting alarm for $hr:$mn.")
                 }
-                else -> reply("I heard: $c. Say hello bro again for another command.")
+                else -> reply("I heard: $c. Say Oye again for another command.")
               }
+            }
+
+            private fun openAnyApp(raw: String) {
+              val q = raw.removeSuffix(" app").trim()
+              if (q.contains("setting")) { startActivity(Intent(Settings.ACTION_SETTINGS)); reply("Opening Settings."); return }
+              if (q.contains("camera")) { startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE)); reply("Opening Camera."); return }
+              val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+              val list = apps.map { Pair(it.loadLabel(packageManager).toString(), it.activityInfo.packageName) }
+              val best = list.firstOrNull { it.first.equals(q, true) }
+                ?: list.filter { it.first.startsWith(q, true) }.minByOrNull { it.first.length }
+                ?: list.filter { it.first.contains(q, true) }.minByOrNull { it.first.length }
+              if (best != null) {
+                val i = packageManager.getLaunchIntentForPackage(best.second)
+                if (i != null) { startActivity(i); reply("Opening ${best.first}.") } else reply("Can't open ${best.first}.")
+              } else reply("$q is not installed.")
             }
 
             private fun callTarget(t: String) {
@@ -166,11 +187,14 @@ jobs:
               val d = t.filter { it.isDigit() }
               if (d.length >= 3) { dial(d, d); return }
               if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) { reply("Please allow Contacts permission."); return }
-              var name: String? = null; var num: String? = null
+              val matches = mutableListOf<Pair<String, String>>()
               contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER), "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?", arrayOf("%$t%"), null)?.use {
-                if (it.moveToFirst()) { name = it.getString(0); num = it.getString(1) }
+                while (it.moveToNext()) matches.add(Pair(it.getString(0) ?: "", it.getString(1) ?: ""))
               }
-              if (!num.isNullOrBlank()) dial(num!!, name ?: t) else reply("Couldn't find $t in contacts.")
+              val best = matches.firstOrNull { it.first.equals(t, true) }
+                ?: matches.filter { it.first.startsWith(t, true) }.minByOrNull { it.first.length }
+                ?: matches.minByOrNull { it.first.length }
+              if (best != null && best.second.isNotBlank()) dial(best.second, best.first) else reply("Couldn't find $t in contacts.")
             }
 
             private fun dial(n: String, l: String) {
@@ -178,7 +202,6 @@ jobs:
               startActivity(Intent(act, Uri.parse("tel:${n.replace(" ", "")}"))); reply("Calling $l.")
             }
             private fun torch(on: Boolean) { try { val cm = getSystemService(CAMERA_SERVICE) as CameraManager; cm.setTorchMode(cm.cameraIdList[0], on); reply(if (on) "Flashlight on." else "Flashlight off.") } catch (e: Exception) { reply("Flashlight error.") } }
-            private fun app(pkg: String, name: String) { val i = packageManager.getLaunchIntentForPackage(pkg); if (i != null) { startActivity(i); reply("Opening $name.") } else reply("$name not installed.") }
             private fun reply(m: String) { log("Jarvis: $m"); speaking = true; stopListen(); tvStatus.text = "SPEAKING..."; tts?.speak(m, TextToSpeech.QUEUE_FLUSH, null, "jr") }
             private fun log(s: String) { tvLog.append("\n\n$s"); scrollLog.post { scrollLog.fullScroll(ScrollView.FOCUS_DOWN) } }
 
@@ -187,12 +210,12 @@ jobs:
                 tts?.language = Locale("en", "IN")
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                   override fun onStart(id: String?) {}
-                  override fun onDone(id: String?) { runOnUiThread { speaking = false; if (alwaysOn) { tvStatus.text = if (awake) "AWAKE! SPEAK COMMAND..." else "STANDBY: SAY 'HELLO BRO'"; restart(250) } } }
-                  override fun onError(id: String?) { runOnUiThread { speaking = false; if (alwaysOn) restart(250) } }
+                  override fun onDone(id: String?) { runOnUiThread { speaking = false; if (alwaysOn) { tvStatus.text = if (awake) "AWAKE! SPEAK COMMAND..." else "STANDBY: SAY 'OYE'"; restart(200) } } }
+                  override fun onError(id: String?) { runOnUiThread { speaking = false; if (alwaysOn) restart(200) } }
                 })
               }
             }
-            override fun onResume() { super.onResume(); if (alwaysOn && !speaking) restart(400) }
+            override fun onResume() { super.onResume(); if (alwaysOn && !speaking) restart(300) }
             override fun onPause() { super.onPause(); stopListen() }
             override fun onDestroy() { h.removeCallbacksAndMessages(null); sr?.destroy(); tts?.stop(); tts?.shutdown(); super.onDestroy() }
           }
